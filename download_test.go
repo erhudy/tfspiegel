@@ -147,8 +147,8 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 				writeCalled = true
 				return &ProviderSpecificInstanceBinary{
 					ProviderSpecificInstance: p,
-					H1Checksum:              "h1:test",
-					FullPath:                "/tmp/test.zip",
+					H1Checksum:               "h1:test",
+					FullPath:                 "/tmp/test.zip",
 				}, nil
 			},
 		}
@@ -327,8 +327,8 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			writeProviderBinaryDataToStorageFunc: func(data []byte, p ProviderSpecificInstance) (*ProviderSpecificInstanceBinary, error) {
 				return &ProviderSpecificInstanceBinary{
 					ProviderSpecificInstance: p,
-					H1Checksum:              "h1:test",
-					FullPath:                "/tmp/test.zip",
+					H1Checksum:               "h1:test",
+					FullPath:                 "/tmp/test.zip",
 				}, nil
 			},
 		}

@@ -87,6 +87,7 @@ func (s S3ProviderStorageConfiguration) LoadCatalog() ([]ProviderSpecificInstanc
 		err = json.Unmarshal(versionJsonContents, &archives)
 		if err != nil {
 			s.sugar.Errorf("unable to unmarshal version JSON file %s: %v", versionJsonFullPath, err)
+			continue
 		}
 
 		for osAndArch, hashesAndUrl := range archives.Archives {

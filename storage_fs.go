@@ -40,6 +40,7 @@ func (s FSProviderStorageConfiguration) LoadCatalog() ([]ProviderSpecificInstanc
 		err = json.Unmarshal(versionJsonContents, &archives)
 		if err != nil {
 			s.sugar.Errorf("unable to unmarshal version JSON file %s: %v", versionJsonFullPath, err)
+			continue
 		}
 
 		for osAndArch, hashesAndUrl := range archives.Archives {
@@ -139,6 +140,11 @@ func (s FSProviderStorageConfiguration) WriteProviderBinaryDataToStorage(
 }
 
 func (s FSProviderStorageConfiguration) StoreCatalog(psibs []ProviderSpecificInstanceBinary) error {
+	err := os.MkdirAll(filepath.Join(s.downloadRoot, s.provider.GetDownloadBase()), os.FileMode(0755))
+	if err != nil {
+		return fmt.Errorf("error creating catalog directory: %w", err)
+	}
+
 	versionMap := make(map[string][]ProviderSpecificInstanceBinary)
 	mirrorIndex := MirrorIndex{
 		Versions: make(map[string]map[string]any),

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	semver "github.com/blang/semver/v4"
@@ -114,14 +115,7 @@ func (p Provider) FilterToWantedPVIs(providerMetadata RemoteProviderMetadata, pr
 			continue
 		}
 
-		skipThisVersion := false
-		for _, versionToSkip := range versionsToSkip {
-			if upstreamVersion.Equals(versionToSkip) {
-				skipThisVersion = true
-			}
-			break
-		}
-		if skipThisVersion {
+		if slices.ContainsFunc(versionsToSkip, upstreamVersion.Equals) {
 			continue
 		}
 

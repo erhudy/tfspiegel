@@ -66,8 +66,7 @@ func main() {
 		for {
 			err = MirrorProvidersWithConfig(config, logger)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "error mirroring providers: %v\n", err)
-				os.Exit(1)
+				sugar.Errorf("error mirroring providers: %v", err)
 			}
 			sugar.Infof("sleeping %s until next loop", waitBetweenLoops)
 			time.Sleep(waitBetweenLoops)

@@ -36,8 +36,6 @@ func NewProviderFromConfigProvider(providerURL string) (Provider, error) {
 
 	splitURL := strings.Split(providerURL, "/")
 	switch len(splitURL) {
-	case 0:
-		return provider, fmt.Errorf("split resulted in 0 len slice somehow")
 	case 1:
 		provider.Name = splitURL[0]
 	case 2:
@@ -87,7 +85,7 @@ func (p Provider) GetProviderMetadataFromRegistry() (RemoteProviderMetadata, err
 func (p Provider) FilterToWantedPVIs(providerMetadata RemoteProviderMetadata, providerConfig ProviderMirrorConfiguration, osArchs []HCTFProviderPlatform) ([]ProviderSpecificInstance, error) {
 	var filteredProviders []ProviderSpecificInstance
 
-	sugar.Infof("%s", providerMetadata)
+	sugar.Infof("%+v", providerMetadata)
 
 	parsedRange, err := semver.ParseRange(providerConfig.VersionRange)
 	if err != nil {

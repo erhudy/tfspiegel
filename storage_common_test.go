@@ -65,10 +65,18 @@ func TestCommonReconcileWantedProviderInstances(t *testing.T) {
 			nil,
 		},
 		{
-			"invalid gets re-queued",
+			// re-downloading it would defeat skip_versions and version_range
+			"invalid but no longer wanted is dropped rather than re-queued",
 			nil,
 			[]ProviderSpecificInstanceBinary{psib1},
 			nil,
+			nil,
+		},
+		{
+			"invalid and still wanted gets re-queued",
+			nil,
+			[]ProviderSpecificInstanceBinary{psib1},
+			[]ProviderSpecificInstance{psi1},
 			[]ProviderSpecificInstance{psi1},
 		},
 		{
@@ -97,7 +105,7 @@ func TestCommonReconcileWantedProviderInstances(t *testing.T) {
 			[]ProviderSpecificInstanceBinary{psib1},
 			[]ProviderSpecificInstanceBinary{psib2},
 			[]ProviderSpecificInstance{psi3},
-			[]ProviderSpecificInstance{psi2, psi3},
+			[]ProviderSpecificInstance{psi3},
 		},
 		{
 			"valid trumps invalid",

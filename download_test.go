@@ -7,7 +7,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
+
+// useTestClients points both the metadata client and the binary download client
+// at the test server, which serves TLS under its own certificate.
+func useTestClients(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	origHTTPClient, origDownloadClient := httpClient, downloadHTTPClient
+	httpClient = server.Client()
+	downloadHTTPClient = server.Client()
+	t.Cleanup(func() {
+		httpClient = origHTTPClient
+		downloadHTTPClient = origDownloadClient
+	})
+}
 
 func TestHCTFProviderPlatformString(t *testing.T) {
 	pp := HCTFProviderPlatform{OS: "linux", Arch: "amd64"}
@@ -104,9 +118,6 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 	retrySleep = func(int) {}
 	defer func() { retrySleep = origSleep }()
 
-	origClient := httpClient
-	defer func() { httpClient = origClient }()
-
 	testBinary := []byte("fake provider binary data for testing")
 	hasher := sha256.New()
 	hasher.Write(testBinary)
@@ -135,7 +146,7 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		httpClient = server.Client()
+		useTestClients(t, server)
 
 		serverHost := server.URL[len("https://"):]
 		localPI := pi
@@ -171,7 +182,7 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			w.WriteHeader(404)
 		}))
 		defer server.Close()
-		httpClient = server.Client()
+		useTestClients(t, server)
 
 		serverHost := server.URL[len("https://"):]
 		localPI := pi
@@ -204,7 +215,7 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		httpClient = server.Client()
+		useTestClients(t, server)
 
 		serverHost := server.URL[len("https://"):]
 		localPI := pi
@@ -240,7 +251,7 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		httpClient = server.Client()
+		useTestClients(t, server)
 
 		serverHost := server.URL[len("https://"):]
 		localPI := pi
@@ -276,7 +287,7 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		httpClient = server.Client()
+		useTestClients(t, server)
 
 		serverHost := server.URL[len("https://"):]
 		localPI := pi
@@ -317,7 +328,7 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		httpClient = server.Client()
+		useTestClients(t, server)
 
 		serverHost := server.URL[len("https://"):]
 		localPI := pi
@@ -343,6 +354,72 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 		}
 		if callCount < 2 {
 			t.Errorf("expected at least 2 calls to registry, got %d", callCount)
+		}
+	})
+}
+
+func TestDownloadProviderArchive(t *testing.T) {
+	origStallTimeout := providerDownloadStallTimeout
+	providerDownloadStallTimeout = 100 * time.Millisecond
+	defer func() { providerDownloadStallTimeout = origStallTimeout }()
+
+	t.Run("slow but steady transfer is not cut off", func(t *testing.T) {
+		// ten chunks 30ms apart runs well past the stall timeout in total, which
+		// is exactly the case a single whole-request timeout gets wrong
+		const chunks = 10
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for range chunks {
+				_, _ = w.Write([]byte("chunk"))
+				w.(http.Flusher).Flush()
+				time.Sleep(30 * time.Millisecond)
+			}
+		}))
+		defer server.Close()
+		useTestClients(t, server)
+
+		binary, err := downloadProviderArchive(server.URL + "/download/aws.zip")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(binary) != chunks*len("chunk") {
+			t.Errorf("got %d bytes, want %d", len(binary), chunks*len("chunk"))
+		}
+	})
+
+	t.Run("stalled transfer is cut off", func(t *testing.T) {
+		released := make(chan struct{})
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1024")
+			_, _ = w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			<-released
+		}))
+		defer func() {
+			close(released)
+			server.Close()
+		}()
+		useTestClients(t, server)
+
+		start := time.Now()
+		_, err := downloadProviderArchive(server.URL + "/download/aws.zip")
+		if err == nil {
+			t.Fatal("expected a stalled download to fail")
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("stalled download took %s to fail, expected the stall timeout to cut it off", elapsed)
+		}
+	})
+
+	t.Run("HTTP error status is reported", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer server.Close()
+		useTestClients(t, server)
+
+		_, err := downloadProviderArchive(server.URL + "/download/aws.zip")
+		if err == nil {
+			t.Fatal("expected an error for HTTP 403")
 		}
 	})
 }

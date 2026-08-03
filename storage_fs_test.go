@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,12 +119,100 @@ func TestFSLoadCatalog(t *testing.T) {
 		}
 	})
 
-	t.Run("missing index.json", func(t *testing.T) {
+	t.Run("missing index.json reports the catalog as not found", func(t *testing.T) {
 		root := t.TempDir()
 		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
 		_, err := s.LoadCatalog()
+		if !errors.Is(err, ErrCatalogNotFound) {
+			t.Fatalf("err = %v, want ErrCatalogNotFound", err)
+		}
+	})
+
+	t.Run("unreadable index is not reported as not found", func(t *testing.T) {
+		root := t.TempDir()
+		providerDir := filepath.Join(root, provider.String())
+		if err := os.MkdirAll(providerDir, 0755); err != nil {
+			t.Fatalf("failed to create dir: %v", err)
+		}
+		// a directory where index.json should be stands in for any read error
+		// that is not "never mirrored"
+		if err := os.Mkdir(filepath.Join(providerDir, "index.json"), 0755); err != nil {
+			t.Fatalf("failed to create index.json directory: %v", err)
+		}
+
+		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
+		_, err := s.LoadCatalog()
 		if err == nil {
-			t.Fatal("expected error for missing index.json")
+			t.Fatal("expected an error for an unreadable index")
+		}
+		if errors.Is(err, ErrCatalogNotFound) {
+			t.Fatalf("err = %v, want a plain error: an unreadable index must not be treated as a fresh provider", err)
+		}
+	})
+
+	t.Run("manifest is preferred over the published index", func(t *testing.T) {
+		root := t.TempDir()
+		providerDir := filepath.Join(root, provider.String())
+		if err := os.MkdirAll(providerDir, 0755); err != nil {
+			t.Fatalf("failed to create dir: %v", err)
+		}
+
+		// index.json advertises 5.1.0 only, but the manifest records that 5.0.0
+		// is held too - that is the case the manifest exists for
+		index := MirrorIndex{Versions: map[string]map[string]any{"5.1.0": {}}}
+		indexBytes, _ := json.Marshal(index)
+		if err := os.WriteFile(filepath.Join(providerDir, "index.json"), indexBytes, 0644); err != nil {
+			t.Fatalf("failed to write index.json: %v", err)
+		}
+
+		manifest := ProviderManifest{
+			ManifestVersion: currentManifestVersion,
+			Entries: []ProviderManifestEntry{
+				{Version: "5.0.0", OS: "linux", Arch: "amd64", FileName: "terraform-provider-aws_5.0.0_linux_amd64.zip", H1Checksum: "h1:abc"},
+				{Version: "5.1.0", OS: "linux", Arch: "amd64", FileName: "terraform-provider-aws_5.1.0_linux_amd64.zip", H1Checksum: "h1:def"},
+			},
+		}
+		manifestBytes, _ := json.Marshal(manifest)
+		if err := os.WriteFile(filepath.Join(providerDir, providerManifestFile), manifestBytes, 0644); err != nil {
+			t.Fatalf("failed to write manifest: %v", err)
+		}
+
+		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
+		psibs, err := s.LoadCatalog()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(psibs) != 2 {
+			t.Fatalf("expected 2 psibs from the manifest, got %d", len(psibs))
+		}
+		for _, psib := range psibs {
+			wantPath := filepath.Join(providerDir, psib.GetDownloadedFileName())
+			if psib.FullPath != wantPath {
+				t.Errorf("path = %s, want %s", psib.FullPath, wantPath)
+			}
+		}
+	})
+
+	t.Run("manifest from a newer tfspiegel is an error", func(t *testing.T) {
+		root := t.TempDir()
+		providerDir := filepath.Join(root, provider.String())
+		if err := os.MkdirAll(providerDir, 0755); err != nil {
+			t.Fatalf("failed to create dir: %v", err)
+		}
+
+		manifest := ProviderManifest{ManifestVersion: currentManifestVersion + 1}
+		manifestBytes, _ := json.Marshal(manifest)
+		if err := os.WriteFile(filepath.Join(providerDir, providerManifestFile), manifestBytes, 0644); err != nil {
+			t.Fatalf("failed to write manifest: %v", err)
+		}
+
+		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
+		_, err := s.LoadCatalog()
+		if err == nil {
+			t.Fatal("expected an error for a manifest from a newer version")
+		}
+		if errors.Is(err, ErrCatalogNotFound) {
+			t.Fatal("a newer manifest must not be treated as a fresh provider")
 		}
 	})
 
@@ -467,7 +556,7 @@ func TestFSStoreCatalog(t *testing.T) {
 		}
 
 		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
-		err := s.StoreCatalog(psibs)
+		err := s.StoreCatalog(psibs, psibs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -528,7 +617,7 @@ func TestFSStoreCatalog(t *testing.T) {
 		}
 
 		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
-		err := s.StoreCatalog(psibs)
+		err := s.StoreCatalog(psibs, psibs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -574,7 +663,7 @@ func TestFSStoreCatalog(t *testing.T) {
 		}
 
 		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
-		err := s.StoreCatalog(psibs)
+		err := s.StoreCatalog(psibs, psibs)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -592,6 +681,124 @@ func TestFSStoreCatalog(t *testing.T) {
 		}
 		if _, ok := archives.Archives["darwin_arm64"]; !ok {
 			t.Error("missing darwin_arm64")
+		}
+	})
+}
+
+func TestFSStoreCatalogHeldVersusPublished(t *testing.T) {
+	provider := testProvider()
+
+	makePSIB := func(version, os, arch, hash string) ProviderSpecificInstanceBinary {
+		return ProviderSpecificInstanceBinary{
+			ProviderSpecificInstance: ProviderSpecificInstance{
+				Provider: provider, Version: version, OS: os, Arch: arch,
+			},
+			H1Checksum: hash,
+		}
+	}
+
+	t.Run("held but unpublished binaries survive a round trip", func(t *testing.T) {
+		root := t.TempDir()
+		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
+
+		// 5.0.0 linux downloaded, 5.0.0 darwin failed: the version cannot be
+		// published, but the linux zip must not be re-downloaded next run
+		held := []ProviderSpecificInstanceBinary{
+			makePSIB("5.0.0", "linux", "amd64", "h1:abc"),
+			makePSIB("5.1.0", "linux", "amd64", "h1:def"),
+		}
+		published := []ProviderSpecificInstanceBinary{
+			makePSIB("5.1.0", "linux", "amd64", "h1:def"),
+		}
+
+		if err := s.StoreCatalog(held, published); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		providerDir := filepath.Join(root, provider.GetDownloadBase())
+		indexBytes, err := os.ReadFile(filepath.Join(providerDir, "index.json"))
+		if err != nil {
+			t.Fatalf("failed to read index.json: %v", err)
+		}
+		var index MirrorIndex
+		if err := json.Unmarshal(indexBytes, &index); err != nil {
+			t.Fatalf("failed to unmarshal index: %v", err)
+		}
+		if _, ok := index.Versions["5.0.0"]; ok {
+			t.Error("index.json advertises 5.0.0, which has an incomplete platform set")
+		}
+		if _, ok := index.Versions["5.1.0"]; !ok {
+			t.Error("index.json is missing 5.1.0")
+		}
+
+		reloaded, err := s.LoadCatalog()
+		if err != nil {
+			t.Fatalf("unexpected error reloading catalog: %v", err)
+		}
+		if len(reloaded) != 2 {
+			t.Fatalf("expected 2 entries in the reloaded catalog, got %d", len(reloaded))
+		}
+		found := false
+		for _, psib := range reloaded {
+			if psib.Version == "5.0.0" && psib.OS == "linux" {
+				found = true
+				if psib.H1Checksum != "h1:abc" {
+					t.Errorf("h1 = %s, want h1:abc", psib.H1Checksum)
+				}
+			}
+		}
+		if !found {
+			t.Error("the unpublished 5.0.0 linux binary was lost from the catalog")
+		}
+	})
+
+	t.Run("version JSON is removed once it stops being published", func(t *testing.T) {
+		root := t.TempDir()
+		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
+		providerDir := filepath.Join(root, provider.GetDownloadBase())
+
+		psibs := []ProviderSpecificInstanceBinary{makePSIB("5.0.0", "linux", "amd64", "h1:abc")}
+		if err := s.StoreCatalog(psibs, psibs); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(providerDir, "5.0.0.json")); err != nil {
+			t.Fatalf("expected 5.0.0.json to exist: %v", err)
+		}
+
+		// a later run holds the binary but can no longer publish the version
+		if err := s.StoreCatalog(psibs, nil); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(providerDir, "5.0.0.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected 5.0.0.json to be removed, stat err = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(providerDir, providerManifestFile)); err != nil {
+			t.Errorf("manifest should still be present: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(providerDir, "index.json")); err != nil {
+			t.Errorf("index.json should still be present: %v", err)
+		}
+	})
+
+	t.Run("unrelated JSON files are left alone", func(t *testing.T) {
+		root := t.TempDir()
+		s := FSProviderStorageConfiguration{downloadRoot: root, provider: provider, sugar: testSugar()}
+		providerDir := filepath.Join(root, provider.GetDownloadBase())
+		if err := os.MkdirAll(providerDir, 0755); err != nil {
+			t.Fatalf("failed to create dir: %v", err)
+		}
+		strayPath := filepath.Join(providerDir, "notes.json")
+		if err := os.WriteFile(strayPath, []byte("{}"), 0644); err != nil {
+			t.Fatalf("failed to write stray file: %v", err)
+		}
+
+		psibs := []ProviderSpecificInstanceBinary{makePSIB("5.0.0", "linux", "amd64", "h1:abc")}
+		if err := s.StoreCatalog(psibs, psibs); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if _, err := os.Stat(strayPath); err != nil {
+			t.Errorf("expected notes.json to be left alone: %v", err)
 		}
 	})
 }

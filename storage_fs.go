@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,10 +12,35 @@ import (
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
-// for filesystem mirroring we use the Terraform mirror index and the individual JSON files as the catalog
 func (s FSProviderStorageConfiguration) LoadCatalog() ([]ProviderSpecificInstanceBinary, error) {
+	manifestFullPath := filepath.Join(s.downloadRoot, s.provider.String(), providerManifestFile)
+	manifestContents, err := os.ReadFile(manifestFullPath)
+	switch {
+	case err == nil:
+		manifest, err := unmarshalManifest(manifestContents)
+		if err != nil {
+			return nil, fmt.Errorf("error loading catalog from %s: %w", manifestFullPath, err)
+		}
+		return manifest.toPSIBs(s.provider, s.downloadRoot), nil
+	case errors.Is(err, fs.ErrNotExist):
+		// either a mirror written before manifests existed or a genuinely fresh
+		// provider - the published index tells us which
+		s.sugar.Debugf("no manifest at %s, falling back to the published index", manifestFullPath)
+	default:
+		return nil, fmt.Errorf("error reading manifest %s: %w", manifestFullPath, err)
+	}
+
+	return s.loadCatalogFromPublishedIndex()
+}
+
+// loadCatalogFromPublishedIndex reconstructs the catalog from the Terraform
+// mirror documents, for mirrors written before the manifest existed.
+func (s FSProviderStorageConfiguration) loadCatalogFromPublishedIndex() ([]ProviderSpecificInstanceBinary, error) {
 	indexFullPath := filepath.Join(s.downloadRoot, s.provider.String(), mirrorIndexFile)
 	indexContents, err := os.ReadFile(indexFullPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: no index at %s", ErrCatalogNotFound, indexFullPath)
+	}
 	if err != nil {
 		s.sugar.Errorf("unable to read index file %s: %v", indexFullPath, err)
 		return nil, fmt.Errorf("error loading catalog: %w", err)
@@ -139,60 +166,73 @@ func (s FSProviderStorageConfiguration) WriteProviderBinaryDataToStorage(
 	}, nil
 }
 
-func (s FSProviderStorageConfiguration) StoreCatalog(psibs []ProviderSpecificInstanceBinary) error {
-	err := os.MkdirAll(filepath.Join(s.downloadRoot, s.provider.GetDownloadBase()), os.FileMode(0755))
+func (s FSProviderStorageConfiguration) StoreCatalog(held []ProviderSpecificInstanceBinary, published []ProviderSpecificInstanceBinary) error {
+	providerDir := filepath.Join(s.downloadRoot, s.provider.GetDownloadBase())
+	err := os.MkdirAll(providerDir, os.FileMode(0755))
 	if err != nil {
 		return fmt.Errorf("error creating catalog directory: %w", err)
 	}
 
-	versionMap := make(map[string][]ProviderSpecificInstanceBinary)
-	mirrorIndex := MirrorIndex{
-		Versions: make(map[string]map[string]any),
+	artifacts, err := buildMirrorArtifacts(published)
+	if err != nil {
+		return err
 	}
 
-	for _, psib := range psibs {
-		if _, ok := versionMap[psib.Version]; !ok {
-			versionMap[psib.Version] = []ProviderSpecificInstanceBinary{}
-		}
-		versionMap[psib.Version] = append(versionMap[psib.Version], psib)
-	}
-
-	for version, binaries := range versionMap {
-		mirrorArchives := MirrorArchives{
-			Archives: make(map[string]MirrorProviderPlatformArch),
-		}
-
-		for _, binary := range binaries {
-			osArch := fmt.Sprintf("%s_%s", binary.OS, binary.Arch)
-			mirrorArchives.Archives[osArch] = MirrorProviderPlatformArch{
-				Hashes: []string{binary.H1Checksum},
-				URL:    binary.GetDownloadedFileName(),
-			}
-		}
-
-		versionJson, err := json.MarshalIndent(mirrorArchives, "", "  ")
-		if err != nil {
-			return fmt.Errorf("error marshalling version JSON: %w", err)
-		}
-
-		versionJsonPath := filepath.Join(s.downloadRoot, s.provider.GetDownloadBase(), fmt.Sprintf("%s.json", version))
+	for version, versionJson := range artifacts.versionFiles {
+		versionJsonPath := filepath.Join(providerDir, fmt.Sprintf("%s.json", version))
 		err = os.WriteFile(versionJsonPath, versionJson, os.FileMode(0644))
 		if err != nil {
 			return fmt.Errorf("error writing version JSON: %w", err)
 		}
-
-		mirrorIndex.Versions[version] = make(map[string]any)
 	}
 
-	mirrorIndexJson, err := json.MarshalIndent(mirrorIndex, "", "  ")
-	if err != nil {
-		return fmt.Errorf("error marshalling mirror index JSON: %w", err)
-	}
-	mirrorIndexJsonPath := filepath.Join(s.downloadRoot, s.provider.GetDownloadBase(), mirrorIndexFile)
-	err = os.WriteFile(mirrorIndexJsonPath, mirrorIndexJson, os.FileMode(0644))
+	mirrorIndexJsonPath := filepath.Join(providerDir, mirrorIndexFile)
+	err = os.WriteFile(mirrorIndexJsonPath, artifacts.index, os.FileMode(0644))
 	if err != nil {
 		return fmt.Errorf("error writing index JSON: %w", err)
 	}
 
+	manifestJson, err := json.MarshalIndent(manifestFromPSIBs(held), "", "  ")
+	if err != nil {
+		return fmt.Errorf("error marshalling manifest JSON: %w", err)
+	}
+	manifestPath := filepath.Join(providerDir, providerManifestFile)
+	err = os.WriteFile(manifestPath, manifestJson, os.FileMode(0644))
+	if err != nil {
+		return fmt.Errorf("error writing manifest JSON: %w", err)
+	}
+
+	s.pruneUnpublishedVersionJSON(providerDir, artifacts.versionFiles)
+
 	return nil
+}
+
+// pruneUnpublishedVersionJSON deletes version JSON files that index.json no
+// longer references, so an unpublished version does not leave stale contents
+// behind. Failures here are logged rather than fatal: the mirror is already
+// consistent by this point.
+func (s FSProviderStorageConfiguration) pruneUnpublishedVersionJSON(providerDir string, publishedVersions map[string][]byte) {
+	entries, err := os.ReadDir(providerDir)
+	if err != nil {
+		s.sugar.Warnf("unable to list %s to prune unpublished version JSON: %v", providerDir, err)
+		return
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		version, ok := versionFromVersionJSONName(entry.Name())
+		if !ok {
+			continue
+		}
+		if _, published := publishedVersions[version]; published {
+			continue
+		}
+		versionJsonPath := filepath.Join(providerDir, entry.Name())
+		s.sugar.Infof("removing unreferenced version JSON %s", versionJsonPath)
+		if err := os.Remove(versionJsonPath); err != nil {
+			s.sugar.Warnf("unable to remove unreferenced version JSON %s: %v", versionJsonPath, err)
+		}
+	}
 }

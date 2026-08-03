@@ -20,6 +20,26 @@ func (p Provider) String() string {
 	return p.GetDownloadBase()
 }
 
+// String spells out the registry response. Without it the embedded Provider's
+// String method is promoted and formatting a RemoteProviderMetadata silently
+// prints nothing but the provider path.
+func (r RemoteProviderMetadata) String() string {
+	versions := make([]string, 0, len(r.Versions))
+	for _, version := range r.Versions {
+		versions = append(versions, version.Version)
+	}
+
+	var warnings []string
+	if r.Warnings != nil {
+		warnings = *r.Warnings
+	}
+
+	return fmt.Sprintf(
+		"%s (id %s): versions [%s], warnings [%s]",
+		r.Provider, r.ID, strings.Join(versions, " "), strings.Join(warnings, "; "),
+	)
+}
+
 func (pi ProviderSpecificInstance) String() string {
 	return fmt.Sprintf("%s/%s/%s %s %s_%s", pi.Hostname, pi.Owner, pi.Name, pi.Version, pi.OS, pi.Arch)
 }
@@ -36,8 +56,6 @@ func NewProviderFromConfigProvider(providerURL string) (Provider, error) {
 
 	splitURL := strings.Split(providerURL, "/")
 	switch len(splitURL) {
-	case 0:
-		return provider, fmt.Errorf("split resulted in 0 len slice somehow")
 	case 1:
 		provider.Name = splitURL[0]
 	case 2:
@@ -87,7 +105,7 @@ func (p Provider) GetProviderMetadataFromRegistry() (RemoteProviderMetadata, err
 func (p Provider) FilterToWantedPVIs(providerMetadata RemoteProviderMetadata, providerConfig ProviderMirrorConfiguration, osArchs []HCTFProviderPlatform) ([]ProviderSpecificInstance, error) {
 	var filteredProviders []ProviderSpecificInstance
 
-	sugar.Infof("%s", providerMetadata)
+	sugar.Debugf("%s", providerMetadata)
 
 	parsedRange, err := semver.ParseRange(providerConfig.VersionRange)
 	if err != nil {

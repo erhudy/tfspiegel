@@ -42,9 +42,14 @@ type DownloadDestination struct {
 }
 
 type ProviderStorer interface {
+	// LoadCatalog returns everything tfspiegel believes it holds for this
+	// provider. It wraps ErrCatalogNotFound when the provider has never been
+	// mirrored; any other error means the existing catalog must be left alone.
 	LoadCatalog() ([]ProviderSpecificInstanceBinary, error)
 	VerifyCatalogAgainstStorage(catalog []ProviderSpecificInstanceBinary) (validLocalBinaries []ProviderSpecificInstanceBinary, invalidLocalBinaries []ProviderSpecificInstanceBinary, err error)
 	ReconcileWantedProviderInstances(validPSIBs []ProviderSpecificInstanceBinary, invalidPSIBs []ProviderSpecificInstanceBinary, wantedProviderInstances []ProviderSpecificInstance) []ProviderSpecificInstance
 	WriteProviderBinaryDataToStorage(binaryData []byte, pi ProviderSpecificInstance) (psib *ProviderSpecificInstanceBinary, err error)
-	StoreCatalog([]ProviderSpecificInstanceBinary) error
+	// StoreCatalog records held as the internal manifest of what is in storage
+	// and publishes published as the Terraform mirror protocol documents.
+	StoreCatalog(held []ProviderSpecificInstanceBinary, published []ProviderSpecificInstanceBinary) error
 }

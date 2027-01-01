@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -271,40 +274,72 @@ func TestMirrorProviderInstanceToDest(t *testing.T) {
 		}
 	})
 
-	t.Run("storage write failure", func(t *testing.T) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/providers/hashicorp/aws/5.0.0/download/linux/amd64":
-				resp := HCTFRegistryDownloadResponse{
-					DownloadURL: fmt.Sprintf("https://%s/download/aws.zip", r.Host),
-					Shasum:      testSHA,
+	// a failed write must not throw away an archive that is already verified
+	for _, tt := range []struct {
+		name          string
+		writeFailures int
+		wantWrites    int
+		wantErr       bool
+	}{
+		{"storage write recovers without downloading again", 2, 3, false},
+		{"storage write failure gives up without downloading again", maxStorageRetries, maxStorageRetries, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var registryCalls, downloads atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/providers/hashicorp/aws/5.0.0/download/linux/amd64":
+					registryCalls.Add(1)
+					resp := HCTFRegistryDownloadResponse{
+						DownloadURL: fmt.Sprintf("https://%s/download/aws.zip", r.Host),
+						Shasum:      testSHA,
+					}
+					_ = json.NewEncoder(w).Encode(resp)
+				case "/download/aws.zip":
+					downloads.Add(1)
+					_, _ = w.Write(testBinary)
+				default:
+					w.WriteHeader(404)
 				}
-				_ = json.NewEncoder(w).Encode(resp)
-			case "/download/aws.zip":
-				_, _ = w.Write(testBinary)
-			default:
-				w.WriteHeader(404)
+			}))
+			defer server.Close()
+			useTestClients(t, server)
+
+			localPI := pi
+			localPI.Hostname = server.URL[len("https://"):]
+
+			errDiskFull := errors.New("disk full")
+			writes := 0
+			mock := mockProviderStorer{
+				writeProviderBinaryDataToStorageFunc: func(data []byte, p ProviderSpecificInstance) (*ProviderSpecificInstanceBinary, error) {
+					writes++
+					if !bytes.Equal(data, testBinary) {
+						t.Errorf("write %d got %q, want the downloaded archive", writes, data)
+					}
+					if writes <= tt.writeFailures {
+						return nil, errDiskFull
+					}
+					return &ProviderSpecificInstanceBinary{ProviderSpecificInstance: p}, nil
+				},
 			}
-		}))
-		defer server.Close()
-		useTestClients(t, server)
 
-		serverHost := server.URL[len("https://"):]
-		localPI := pi
-		localPI.Hostname = serverHost
-
-		mock := mockProviderStorer{
-			writeProviderBinaryDataToStorageFunc: func(data []byte, p ProviderSpecificInstance) (*ProviderSpecificInstanceBinary, error) {
-				return nil, fmt.Errorf("disk full")
-			},
-		}
-
-		d := ProviderDownloader{Storage: mock}
-		_, err := d.MirrorProviderInstanceToDest(localPI)
-		if err == nil {
-			t.Fatal("expected error, got nil")
-		}
-	})
+			d := ProviderDownloader{Storage: mock}
+			psib, err := d.MirrorProviderInstanceToDest(localPI)
+			if tt.wantErr {
+				if !errors.Is(err, errDiskFull) {
+					t.Errorf("err = %v, want it to wrap %v", err, errDiskFull)
+				}
+			} else if err != nil || psib == nil {
+				t.Errorf("psib = %v, err = %v, want a psib and no error", psib, err)
+			}
+			if writes != tt.wantWrites {
+				t.Errorf("writes = %d, want %d", writes, tt.wantWrites)
+			}
+			if registryCalls.Load() != 1 || downloads.Load() != 1 {
+				t.Errorf("registry calls = %d, downloads = %d, want 1 of each", registryCalls.Load(), downloads.Load())
+			}
+		})
+	}
 
 	t.Run("retry succeeds on second attempt", func(t *testing.T) {
 		callCount := 0

@@ -16,6 +16,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	awss3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const testBucket = "test-bucket"
@@ -473,6 +475,65 @@ func TestS3VerifyCatalogAgainstStorage(t *testing.T) {
 		}
 		if len(valid) != 0 || len(invalid) != 1 {
 			t.Errorf("valid = %d, invalid = %d, want 0 and 1", len(valid), len(invalid))
+		}
+	})
+
+	t.Run("legacy H1 mismatch is invalid even when etag matches", func(t *testing.T) {
+		fake := newFakeS3()
+		zipName := "terraform-provider-aws_5.0.0_linux_amd64.zip"
+		fake.objects[zipKey] = zipContents
+		writeLegacyCatalog(t, fake, prefix,
+			map[string]map[string]MirrorProviderPlatformArch{
+				"5.0.0": {"linux_amd64": {Hashes: []string{"h1:from-version-json"}, URL: zipName}},
+			},
+			map[string]S3ObjectChecksum{
+				zipName: {ETag: fakeETag(zipContents), H1Checksum: "h1:from-etag-map"},
+			},
+		)
+		s := newTestS3Storage(fake, prefix)
+
+		catalog, err := s.LoadCatalog()
+		if err != nil {
+			t.Fatalf("unexpected error loading legacy catalog: %v", err)
+		}
+		valid, invalid, err := s.VerifyCatalogAgainstStorage(catalog)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(valid) != 0 || len(invalid) != 1 {
+			t.Errorf("valid = %d, invalid = %d, want 0 and 1", len(valid), len(invalid))
+		}
+	})
+
+	t.Run("H1 debug log does not label either value as remote", func(t *testing.T) {
+		fake := newFakeS3()
+		fake.objects[zipKey] = zipContents
+		core, logs := observer.New(zap.DebugLevel)
+		s := newTestS3Storage(fake, prefix)
+		s.sugar = zap.New(core).Sugar()
+
+		catalog := catalogFor(fakeETag(zipContents))
+		catalog[0].S3ObjectChecksum.H1Checksum = "h1:recorded"
+		catalog[0].H1Checksum = "h1:catalog"
+
+		if _, _, err := s.VerifyCatalogAgainstStorage(catalog); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		found := false
+		for _, entry := range logs.All() {
+			if strings.Contains(entry.Message, "comparing recorded H1") {
+				found = true
+				if strings.Contains(entry.Message, "remote") {
+					t.Errorf("H1 debug log mislabels a local value as remote: %q", entry.Message)
+				}
+				if !strings.Contains(entry.Message, "h1:recorded") || !strings.Contains(entry.Message, "h1:catalog") {
+					t.Errorf("H1 debug log missing expected checksums: %q", entry.Message)
+				}
+			}
+		}
+		if !found {
+			t.Error("expected H1 comparison debug log entry")
 		}
 	})
 

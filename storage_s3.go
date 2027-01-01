@@ -237,10 +237,14 @@ func (s S3ProviderStorageConfiguration) VerifyCatalogAgainstStorage(
 			continue
 		}
 
-		// for an object to be considered valid the etag and H1 must both match
+		// The ETag is the only check against what is actually in S3. The H1 term
+		// compares two recorded values: for legacy catalogs it catches
+		// .etag-map.json disagreeing with <version>.json, but for
+		// manifest-loaded catalogs both come from the same manifest entry, so
+		// it is always true.
 		remoteETag := aws.ToString(matchingObject.ETag)
 		s.sugar.Debugf("%s: comparing etags local '%s' : remote '%s'", pib.FullPath, pib.S3ObjectChecksum.ETag, remoteETag)
-		s.sugar.Debugf("%s: comparing H1 local '%s' : remote '%s'", pib.FullPath, pib.S3ObjectChecksum.H1Checksum, pib.H1Checksum)
+		s.sugar.Debugf("%s: comparing recorded H1s, object checksum '%s' : catalog '%s'", pib.FullPath, pib.S3ObjectChecksum.H1Checksum, pib.H1Checksum)
 		if pib.S3ObjectChecksum.ETag == remoteETag && pib.S3ObjectChecksum.H1Checksum == pib.H1Checksum {
 			validLocalBinaries = append(validLocalBinaries, pib)
 		} else {

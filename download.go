@@ -13,6 +13,7 @@ import (
 
 const (
 	maxDownloadRetries = 5
+	maxStorageRetries  = 5
 	// a provider archive is routinely past 100MB, so the ceiling on the whole
 	// transfer has to be generous or a slow link fails deterministically on
 	// every retry
@@ -61,6 +62,33 @@ func (pp HCTFProviderPlatform) String() string {
 func (d *ProviderDownloader) MirrorProviderInstanceToDest(pi ProviderSpecificInstance) (psib *ProviderSpecificInstanceBinary, err error) {
 	sugar.Infof("mirroring PVI %s", pi)
 
+	providerBinary, err := fetchVerifiedProviderBinary(pi)
+	if err != nil {
+		return nil, err
+	}
+
+	// the archive is known to be good by now, so a storage failure only needs
+	// the write repeated, not another download
+	for retries := range maxStorageRetries {
+		if retries > 0 {
+			retrySleep(retries)
+		}
+
+		psib, err = d.Storage.WriteProviderBinaryDataToStorage(providerBinary, pi)
+		if err == nil {
+			return psib, nil
+		}
+		sugar.Errorf("error writing binary data to storage for PVI %s: %v", pi, err)
+	}
+
+	sugar.Errorf("hit max storage retries of %d for PVI %s", maxStorageRetries, pi)
+	return nil, fmt.Errorf("error writing binary data to storage: %w", err)
+}
+
+// fetchVerifiedProviderBinary downloads a provider archive and checks it
+// against the SHA256 published by the registry. Each attempt asks the registry
+// for the download URL again, in case the previous one has expired.
+func fetchVerifiedProviderBinary(pi ProviderSpecificInstance) ([]byte, error) {
 	downloadResponseUrl := fmt.Sprintf("https://%s/v1/providers/%s/%s/%s/download/%s/%s", pi.Hostname, pi.Owner, pi.Name, pi.Version, pi.OS, pi.Arch)
 
 	retries := 0
@@ -137,18 +165,10 @@ func (d *ProviderDownloader) MirrorProviderInstanceToDest(pi ProviderSpecificIns
 			continue
 		}
 
-		psib, err = d.Storage.WriteProviderBinaryDataToStorage(providerBinary, pi)
-		if err != nil {
-			lastErr = err
-			sugar.Errorf("error writing binary data to storage for PVI %s: %v", pi, lastErr)
-			retries += 1
-			continue
-		}
-
-		return psib, nil
+		return providerBinary, nil
 	}
 
-	sugar.Errorf("hit max retries of %d for PVI %s", maxDownloadRetries, pi)
+	sugar.Errorf("hit max download retries of %d for PVI %s", maxDownloadRetries, pi)
 	return nil, lastErr
 }
 

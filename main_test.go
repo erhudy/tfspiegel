@@ -219,7 +219,7 @@ func TestMirrorProvider(t *testing.T) {
 	}
 
 	storageReturning := func(storer ProviderStorer) providerStorageFactory {
-		return func(Provider, []ProviderSpecificInstance) ProviderStorer { return storer }
+		return func(Provider) ProviderStorer { return storer }
 	}
 
 	writeSucceeds := func(data []byte, pi ProviderSpecificInstance) (*ProviderSpecificInstanceBinary, error) {

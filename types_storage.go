@@ -12,10 +12,9 @@ type ProviderDownloader struct {
 }
 
 type FSProviderStorageConfiguration struct {
-	downloadRoot            string
-	provider                Provider
-	sugar                   *zap.SugaredLogger
-	wantedProviderInstances []ProviderSpecificInstance
+	downloadRoot string
+	provider     Provider
+	sugar        *zap.SugaredLogger
 }
 
 // s3API is the subset of the S3 client that tfspiegel uses, kept as an
@@ -28,13 +27,12 @@ type s3API interface {
 }
 
 type S3ProviderStorageConfiguration struct {
-	bucket                  string
-	context                 context.Context
-	prefix                  string
-	provider                Provider
-	s3client                s3API
-	sugar                   *zap.SugaredLogger
-	wantedProviderInstances []ProviderSpecificInstance
+	bucket   string
+	context  context.Context
+	prefix   string
+	provider Provider
+	s3client s3API
+	sugar    *zap.SugaredLogger
 }
 
 // we can't checksum files directly in S3

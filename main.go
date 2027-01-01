@@ -116,7 +116,7 @@ func LoadConfig(configPath string) (config Configuration, err error) {
 
 // providerStorageFactory hands out a storage backend bound to one provider,
 // reusing whatever clients were built at startup.
-type providerStorageFactory func(provider Provider, wantedProviderInstances []ProviderSpecificInstance) ProviderStorer
+type providerStorageFactory func(provider Provider) ProviderStorer
 
 func MirrorProvidersWithConfig(config Configuration) error {
 	storageFor, err := newProviderStorageFactory(context.Background(), config)
@@ -150,12 +150,11 @@ func MirrorProvidersWithConfig(config Configuration) error {
 func newProviderStorageFactory(ctx context.Context, config Configuration) (providerStorageFactory, error) {
 	switch config.DownloadDestination.Type {
 	case STORAGE_TYPE_FS:
-		return func(provider Provider, wantedProviderInstances []ProviderSpecificInstance) ProviderStorer {
+		return func(provider Provider) ProviderStorer {
 			return FSProviderStorageConfiguration{
-				downloadRoot:            config.DownloadDestination.FSConfig.DownloadRoot,
-				provider:                provider,
-				sugar:                   sugar,
-				wantedProviderInstances: wantedProviderInstances,
+				downloadRoot: config.DownloadDestination.FSConfig.DownloadRoot,
+				provider:     provider,
+				sugar:        sugar,
 			}
 		}, nil
 	case STORAGE_TYPE_S3:
@@ -176,15 +175,14 @@ func newProviderStorageFactory(ctx context.Context, config Configuration) (provi
 		}
 		s3client := awss3.NewFromConfig(awscfg, s3opts...)
 
-		return func(provider Provider, wantedProviderInstances []ProviderSpecificInstance) ProviderStorer {
+		return func(provider Provider) ProviderStorer {
 			return S3ProviderStorageConfiguration{
-				bucket:                  config.DownloadDestination.S3Config.Bucket,
-				context:                 ctx,
-				prefix:                  config.DownloadDestination.S3Config.Prefix,
-				provider:                provider,
-				s3client:                s3client,
-				sugar:                   sugar,
-				wantedProviderInstances: wantedProviderInstances,
+				bucket:   config.DownloadDestination.S3Config.Bucket,
+				context:  ctx,
+				prefix:   config.DownloadDestination.S3Config.Prefix,
+				provider: provider,
+				s3client: s3client,
+				sugar:    sugar,
 			}
 		}, nil
 	default:
@@ -213,7 +211,7 @@ func mirrorProvider(configProvider ProviderMirrorConfiguration, storageFor provi
 		return fmt.Errorf("error fetching wanted provider version instances: %w", err)
 	}
 
-	d := ProviderDownloader{Storage: storageFor(provider, wantedProviderVersionedInstances)}
+	d := ProviderDownloader{Storage: storageFor(provider)}
 
 	catalogContents, err := d.Storage.LoadCatalog()
 	if err != nil {

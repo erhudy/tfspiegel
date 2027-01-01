@@ -476,6 +476,35 @@ func TestS3VerifyCatalogAgainstStorage(t *testing.T) {
 		}
 	})
 
+	// the H1 comparison looks redundant because it always holds for
+	// manifest-loaded catalogs, but legacy catalogs rely on it
+	t.Run("legacy etag map disagreeing with the version JSON is invalid", func(t *testing.T) {
+		fake := newFakeS3()
+		fake.objects[zipKey] = zipContents
+		zipName := filepath.Base(zipKey)
+		writeLegacyCatalog(t, fake, prefix,
+			map[string]map[string]MirrorProviderPlatformArch{
+				"5.0.0": {"linux_amd64": {Hashes: []string{"h1:version-json"}, URL: zipName}},
+			},
+			map[string]S3ObjectChecksum{
+				zipName: {ETag: fakeETag(zipContents), H1Checksum: "h1:etag-map"},
+			},
+		)
+		s := newTestS3Storage(fake, prefix)
+
+		catalog, err := s.LoadCatalog()
+		if err != nil {
+			t.Fatalf("unexpected error loading catalog: %v", err)
+		}
+		valid, invalid, err := s.VerifyCatalogAgainstStorage(catalog)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(valid) != 0 || len(invalid) != 1 {
+			t.Errorf("valid = %d, invalid = %d, want 0 and 1", len(valid), len(invalid))
+		}
+	})
+
 	t.Run("object missing from the listing is invalid", func(t *testing.T) {
 		fake := newFakeS3()
 		s := newTestS3Storage(fake, prefix)
